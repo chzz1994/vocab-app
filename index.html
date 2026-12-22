@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>词组语境 · 带背精讲、多邻国闯关与艾宾浩斯 V32</title>
+  <title>词组语境 · 带背精讲、多邻国闯关与艾宾浩斯 V33</title>
   <script src="https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js"></script>
   <style>
     :root {
@@ -6241,6 +6241,7 @@
           if (sc) sc.scrollTop = 0;
           if (currentView === "game") initGameForChapter();
           showToast(`✅ 已导入 ${words.length} 词（含 ${qCnt} 词 D列测试题）`);
+          if (typeof onWordListImported === "function") onWordListImported(file.name);
         } catch (err) {
           showToast("导入失败：" + err.message);
         }
@@ -8893,6 +8894,20 @@
       return await res.json();
     }
 
+    // Supports >1MB files without Contents API base64 truncation
+    async function ghGetRawFile(path) {
+      const url = `https://api.github.com/repos/${encodeURIComponent(ghSyncCfg.owner)}/${encodeURIComponent(ghSyncCfg.repo)}/contents/${path}?ref=${encodeURIComponent(ghSyncCfg.branch || "main")}`;
+      const res = await fetch(url, {
+        headers: {
+          "Authorization": "Bearer " + ghSyncCfg.token,
+          "Accept": "application/vnd.github.raw"
+        }
+      });
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error("RAW GET " + path + " HTTP " + res.status);
+      return await res.text();
+    }
+
     async function ghPutFile(path, contentStr, message) {
       const existing = await ghGetFile(path);
       const url = `https://api.github.com/repos/${encodeURIComponent(ghSyncCfg.owner)}/${encodeURIComponent(ghSyncCfg.repo)}/contents/${path}`;
@@ -8918,6 +8933,71 @@
       return await res.json();
     }
 
+    function serializeVocabForSync(sourceName) {
+      const tuples = (words || []).map(w => [
+        w.word,
+        w.meaning,
+        w.imagery,
+        w.chapter,
+        (w.phrases || []).map(p => [p.enPhrase, p.zhPhrase]),
+        (w.quizzes || []).map(q => [
+          q.scene, q.dirMode, q.c1, q.c2, q.enAns, q.enDist, q.zhAns, q.zhDist, q.focus
+        ])
+      ]);
+      return JSON.stringify({
+        version: 1,
+        sourceName: sourceName || "custom_vocab",
+        updatedAt: Date.now(),
+        count: tuples.length,
+        words: tuples
+      });
+    }
+
+    function applyVocabPayload(payload) {
+      if (!payload || !Array.isArray(payload.words) || !payload.words.length) return false;
+      words = payload.words.map((t, i) => ({
+        id: i,
+        word: t[0],
+        meaning: t[1],
+        imagery: t[2],
+        chapter: t[3] || "未分章",
+        phrases: (t[4] || []).map(p => ({ enPhrase: p[0], zhPhrase: p[1] })),
+        quizzes: (t[5] || []).map(q => ({
+          scene: q[0], dirMode: q[1], c1: q[2], c2: q[3],
+          enAns: q[4], enDist: q[5] || [], zhAns: q[6], zhDist: q[7] || [], focus: q[8] || ""
+        }))
+      }));
+      rebuildChapters();
+      currentChapter = chapters[0] ? chapters[0].name : "";
+      activeGameChapter = currentChapter;
+      gameIndex = 0;
+      initChapterDropdown();
+      applyFilters();
+      updateGameHud();
+      return true;
+    }
+
+    async function ghPushVocabToRepo(sourceName, notify) {
+      if (!ghCheckReady(notify)) return;
+      try {
+        if (notify) showToast("☁️ 正在推送词表到 data/vocab.json...");
+        const jsonStr = serializeVocabForSync(sourceName);
+        await ghPutFile("data/vocab.json", jsonStr, "sync: update data/vocab.json (" + (sourceName || "vocab") + ")");
+        ghSyncCfg.lastSyncAt = Date.now();
+        saveGhSyncCfg();
+        syncGhSyncUI();
+        if (notify) showToast(`✅ 已同步词表（${words.length} 词）到 data/vocab.json`);
+      } catch (err) {
+        if (notify) showToast("❌ 词表同步失败：" + err.message);
+      }
+    }
+
+    function onWordListImported(fileName) {
+      if (ghSyncCfg.autoPush && ghCheckReady(false)) {
+        ghPushVocabToRepo(fileName, true);
+      }
+    }
+
     function buildSyncSnapshotObj() {
       const mdMap = coachState.importedRawMap || {};
       const mdFiles = {};
@@ -8925,7 +9005,7 @@
         if (mdMap[k] && mdMap[k].md) mdFiles[`chapter_${k}.md`] = mdMap[k].md;
       });
       return {
-        version: 1,
+        version: 2,
         updatedAt: Date.now(),
         progress: progressMap,
         settings: Object.assign({}, settings),
@@ -8978,9 +9058,10 @@
     async function ghPushAllToRepo(notify) {
       if (!ghCheckReady(notify)) return;
       try {
-        if (notify) showToast("☁️ 正在推送存档到 GitHub...");
+        if (notify) showToast("☁️ 正在推送存档与词表到 GitHub...");
         const snap = buildSyncSnapshotObj();
         await ghPutFile("sync/state.json", JSON.stringify(snap, null, 2), "sync: update state.json");
+        await ghPutFile("data/vocab.json", serializeVocabForSync("snapshot"), "sync: update data/vocab.json");
         const mdFiles = snap.mdFiles || {};
         const keys = Object.keys(mdFiles);
         for (let i = 0; i < keys.length; i++) {
@@ -8990,7 +9071,7 @@
         ghSyncCfg.lastSyncAt = Date.now();
         saveGhSyncCfg();
         syncGhSyncUI();
-        if (notify) showToast(`✅ 已同步 state.json + ${keys.length} 个 MD 到仓库`);
+        if (notify) showToast(`✅ 已同步词表 + state.json + ${keys.length} 个 MD`);
       } catch (err) {
         if (notify) showToast("❌ 同步失败：" + err.message);
       }
@@ -8999,18 +9080,26 @@
     async function ghPullAllFromRepo(notify) {
       if (!ghCheckReady(notify)) return;
       try {
-        if (notify) showToast("☁️ 正在从 GitHub 拉取存档...");
-        const fileObj = await ghGetFile("sync/state.json");
-        if (!fileObj || !fileObj.content) {
-          if (notify) showToast("仓库中暂无 sync/state.json");
+        if (notify) showToast("☁️ 正在从 GitHub 拉取存档与词表...");
+        let pulledAny = false;
+        const vocabRaw = await ghGetRawFile("data/vocab.json");
+        if (vocabRaw) {
+          const vocabObj = JSON.parse(vocabRaw);
+          if (applyVocabPayload(vocabObj)) pulledAny = true;
+        }
+        const stateRaw = await ghGetRawFile("sync/state.json");
+        if (stateRaw) {
+          const snap = JSON.parse(stateRaw);
+          if (applySyncSnapshotObj(snap)) pulledAny = true;
+        }
+        if (!pulledAny) {
+          if (notify) showToast("仓库中暂无 data/vocab.json 或 sync/state.json");
           return;
         }
-        const snap = JSON.parse(fromBase64Utf8(fileObj.content));
-        applySyncSnapshotObj(snap);
         ghSyncCfg.lastSyncAt = Date.now();
         saveGhSyncCfg();
         syncGhSyncUI();
-        if (notify) showToast("✅ 已拉取并合并云端存档");
+        if (notify) showToast("✅ 已拉取并合并云端词表与存档");
       } catch (err) {
         if (notify) showToast("❌ 拉取失败：" + err.message);
       }
@@ -9018,13 +9107,14 @@
 
     function exportLocalBackupJson() {
       const snap = buildSyncSnapshotObj();
+      snap.vocab = JSON.parse(serializeVocabForSync("backup"));
       const blob = new Blob([JSON.stringify(snap, null, 2)], { type: "application/json" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
       a.download = "vocab_sync_backup_" + new Date().toISOString().slice(0, 10) + ".json";
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1500);
-      showToast("✅ 已导出本地备份 JSON");
+      showToast("✅ 已导出本地备份 JSON（含词表）");
     }
 
     function triggerImportBackupJson() {
@@ -9037,6 +9127,7 @@
       if (!f) return;
       try {
         const snap = JSON.parse(await f.text());
+        if (snap.vocab) applyVocabPayload(snap.vocab);
         applySyncSnapshotObj(snap);
         showToast("✅ 已导入并合并 JSON 存档");
       } catch (err) {
