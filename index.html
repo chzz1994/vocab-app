@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>词组语境 · 带背精讲、多邻国闯关与艾宾浩斯 V31</title>
+  <title>词组语境 · 带背精讲、多邻国闯关与艾宾浩斯 V32</title>
   <script src="https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js"></script>
   <style>
     :root {
@@ -2509,6 +2509,7 @@
   <input type="file" id="fileInput" accept=".xlsx,.xls,.csv" style="display:none" />
   <input type="file" id="coachFolderInput" webkitdirectory directory multiple style="display:none" />
   <input type="file" id="coachFilesInput" accept=".md,.markdown,.txt" multiple style="display:none" />
+  <input type="file" id="backupJsonInput" accept=".json,application/json" style="display:none" />
 
   <!-- ================= DUAL FLAT VIEWS ================= -->
   <div class="views-wrap">
@@ -2855,6 +2856,41 @@
               <button class="btn btn-sm btn-danger-soft" onclick="resetImportedCoachMd()">↩ 恢复默认带背数据</button>
             </div>
           </div>
+        </div>
+
+        <div class="set-card" style="margin-top:11px; margin-bottom:0;" id="ghSyncCard">
+          <div class="set-title">☁️ GitHub 在线存档与双端同步（Fine-grained PAT）</div>
+          <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:8px; line-height:1.45;">
+            Token 仅保存在<b>本机浏览器</b>（绝不写入 HTML 源码）。建议仓库设为 <b>Private</b>（若用 Public Pages 同步，请改用 Cloudflare Worker 中转）。
+          </div>
+          <div class="set-row">
+            <span class="set-label">Owner / 用户名</span>
+            <input type="text" id="ghOwnerInput" class="search-input" style="max-width:210px;height:30px;font-size:13px;" placeholder="如 zhengzheng" />
+          </div>
+          <div class="set-row">
+            <span class="set-label">Repo / 仓库名</span>
+            <input type="text" id="ghRepoInput" class="search-input" style="max-width:210px;height:30px;font-size:13px;" placeholder="如 vocab-sync" />
+          </div>
+          <div class="set-row">
+            <span class="set-label">Branch / 分支</span>
+            <input type="text" id="ghBranchInput" class="search-input" style="max-width:210px;height:30px;font-size:13px;" placeholder="main" />
+          </div>
+          <div class="set-row">
+            <span class="set-label">Fine-grained PAT</span>
+            <input type="password" id="ghTokenInput" class="search-input" style="max-width:210px;height:30px;font-size:13px;" placeholder="github_pat_..." />
+          </div>
+          <div class="set-row">
+            <span class="set-label">导入词表 / MD 后自动推送</span>
+            <button class="btn btn-sm" id="ghAutoPushBtn" onclick="toggleGhAutoPush()">已关闭</button>
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
+            <button class="btn btn-sm btn-primary" onclick="saveGhSyncConfigFromUI()">💾 保存配置</button>
+            <button class="btn btn-sm coach-btn-gold" onclick="ghPullAllFromRepo(true)">⬇ 从仓库拉取</button>
+            <button class="btn btn-sm" onclick="ghPushAllToRepo(true)">⬆ 推送全部存档</button>
+            <button class="btn btn-sm" onclick="exportLocalBackupJson()">📦 导出 JSON</button>
+            <button class="btn btn-sm" onclick="triggerImportBackupJson()">📥 导入 JSON</button>
+          </div>
+          <div id="ghSyncStatus" style="font-size:11.5px; color:var(--text-muted); margin-top:7px;">未配置同步信息</div>
         </div>
       </div>
     </div>
@@ -5000,7 +5036,7 @@
         csz.style.flex = `0 0 ${Math.max(16, Math.min(72, Number(settings.coachSplitPct)))}%`;
       }
     }
-    function openSettingsModal() { syncSettingsUI(); document.getElementById("settingsModal").classList.add("open"); }
+    function openSettingsModal() { syncSettingsUI(); syncGhSyncUI(); document.getElementById("settingsModal").classList.add("open"); }
     function closeSettingsModal() { document.getElementById("settingsModal").classList.remove("open"); }
     function syncSettingsUI() {
       document.getElementById("setQuizClickBtn").className = settings.quizAnswerMode === "drag" ? "btn btn-sm" : "btn btn-sm btn-primary";
@@ -8768,6 +8804,255 @@
         }
       }, { passive: true });
     })();
+
+    // ================= 15.8. GITHUB CLOUD SYNC & JSON BACKUP =================
+    const STORE_GH_SYNC = "single_col_gh_sync_v1";
+    const ghSyncCfg = Object.assign({
+      owner: "",
+      repo: "",
+      branch: "main",
+      token: "",
+      autoPush: false,
+      lastSyncAt: 0
+    }, safeJsonLoad(STORE_GH_SYNC, {}));
+
+    function saveGhSyncCfg() {
+      try { localStorage.setItem(STORE_GH_SYNC, JSON.stringify(ghSyncCfg)); } catch (e) {}
+    }
+
+    function syncGhSyncUI() {
+      const o = document.getElementById("ghOwnerInput");
+      const r = document.getElementById("ghRepoInput");
+      const b = document.getElementById("ghBranchInput");
+      const t = document.getElementById("ghTokenInput");
+      const ap = document.getElementById("ghAutoPushBtn");
+      const st = document.getElementById("ghSyncStatus");
+      if (o) o.value = ghSyncCfg.owner || "";
+      if (r) r.value = ghSyncCfg.repo || "";
+      if (b) b.value = ghSyncCfg.branch || "main";
+      if (t) t.value = ghSyncCfg.token || "";
+      if (ap) {
+        ap.textContent = ghSyncCfg.autoPush ? "已开启" : "已关闭";
+        ap.className = ghSyncCfg.autoPush ? "btn btn-sm btn-primary" : "btn btn-sm";
+      }
+      if (st) {
+        const dt = ghSyncCfg.lastSyncAt ? new Date(ghSyncCfg.lastSyncAt).toLocaleString() : "尚未同步";
+        st.textContent = (ghSyncCfg.owner && ghSyncCfg.repo)
+          ? `目标：${ghSyncCfg.owner}/${ghSyncCfg.repo}@${ghSyncCfg.branch || "main"} · 上次：${dt}`
+          : "未配置同步信息";
+      }
+    }
+
+    function toggleGhAutoPush() {
+      ghSyncCfg.autoPush = !ghSyncCfg.autoPush;
+      saveGhSyncCfg();
+      syncGhSyncUI();
+    }
+
+    function saveGhSyncConfigFromUI() {
+      ghSyncCfg.owner = (document.getElementById("ghOwnerInput").value || "").trim();
+      ghSyncCfg.repo = (document.getElementById("ghRepoInput").value || "").trim();
+      ghSyncCfg.branch = (document.getElementById("ghBranchInput").value || "main").trim() || "main";
+      ghSyncCfg.token = (document.getElementById("ghTokenInput").value || "").trim();
+      saveGhSyncCfg();
+      syncGhSyncUI();
+      showToast("✅ 已保存 GitHub 同步配置（仅存本机）");
+    }
+
+    function toBase64Utf8(str) {
+      const bytes = new TextEncoder().encode(String(str));
+      let bin = "";
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin);
+    }
+    function fromBase64Utf8(b64) {
+      const bin = atob(String(b64 || "").replace(/\s+/g, ""));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new TextDecoder().decode(bytes);
+    }
+
+    function ghCheckReady(notify) {
+      if (!ghSyncCfg.owner || !ghSyncCfg.repo || !ghSyncCfg.token) {
+        if (notify) showToast("请先填写 Owner、Repo 和 Fine-grained PAT");
+        return false;
+      }
+      return true;
+    }
+
+    async function ghGetFile(path) {
+      const url = `https://api.github.com/repos/${encodeURIComponent(ghSyncCfg.owner)}/${encodeURIComponent(ghSyncCfg.repo)}/contents/${path}?ref=${encodeURIComponent(ghSyncCfg.branch || "main")}`;
+      const res = await fetch(url, {
+        headers: {
+          "Authorization": "Bearer " + ghSyncCfg.token,
+          "Accept": "application/vnd.github+json"
+        }
+      });
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error("GET " + path + " HTTP " + res.status);
+      return await res.json();
+    }
+
+    async function ghPutFile(path, contentStr, message) {
+      const existing = await ghGetFile(path);
+      const url = `https://api.github.com/repos/${encodeURIComponent(ghSyncCfg.owner)}/${encodeURIComponent(ghSyncCfg.repo)}/contents/${path}`;
+      const body = {
+        message: message || ("sync " + path),
+        content: toBase64Utf8(contentStr),
+        branch: ghSyncCfg.branch || "main"
+      };
+      if (existing && existing.sha) body.sha = existing.sha;
+      const res = await fetch(url, {
+        method: "PUT",
+        headers: {
+          "Authorization": "Bearer " + ghSyncCfg.token,
+          "Accept": "application/vnd.github+json",
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify(body)
+      });
+      if (!res.ok) {
+        const errTxt = await res.text().catch(() => "");
+        throw new Error("PUT " + path + " HTTP " + res.status + " " + errTxt.slice(0, 80));
+      }
+      return await res.json();
+    }
+
+    function buildSyncSnapshotObj() {
+      const mdMap = coachState.importedRawMap || {};
+      const mdFiles = {};
+      Object.keys(mdMap).forEach(k => {
+        if (mdMap[k] && mdMap[k].md) mdFiles[`chapter_${k}.md`] = mdMap[k].md;
+      });
+      return {
+        version: 1,
+        updatedAt: Date.now(),
+        progress: progressMap,
+        settings: Object.assign({}, settings),
+        gameStats: gameStats,
+        mdFiles: mdFiles
+      };
+    }
+
+    function applySyncSnapshotObj(snap) {
+      if (!snap || typeof snap !== "object") return false;
+      if (snap.progress && typeof snap.progress === "object") {
+        Object.keys(snap.progress).forEach(k => {
+          const cur = progressMap[k];
+          const inc = snap.progress[k];
+          if (!cur || (inc.lastReviewedAt || 0) >= (cur.lastReviewedAt || 0)) {
+            progressMap[k] = inc;
+          }
+        });
+        saveProgress();
+      }
+      if (snap.settings && typeof snap.settings === "object") {
+        settings = Object.assign({}, settings, snap.settings);
+        saveSettings();
+        applyThemeAndColors();
+        syncSettingsUI();
+      }
+      if (snap.gameStats && typeof snap.gameStats === "object") {
+        gameStats = Object.assign({}, gameStats, snap.gameStats);
+        saveGameStats();
+      }
+      if (snap.mdFiles && typeof snap.mdFiles === "object") {
+        Object.keys(snap.mdFiles).forEach(fn => {
+          const m = fn.match(/(\d+)/);
+          if (m) {
+            coachState.importedRawMap[String(parseInt(m[1], 10))] = {
+              filename: fn,
+              md: snap.mdFiles[fn],
+              ts: snap.updatedAt || Date.now()
+            };
+          }
+        });
+        coachSaveImportedMap();
+        coachRebuildChapters();
+      }
+      applyFilters();
+      updateGameHud();
+      return true;
+    }
+
+    async function ghPushAllToRepo(notify) {
+      if (!ghCheckReady(notify)) return;
+      try {
+        if (notify) showToast("☁️ 正在推送存档到 GitHub...");
+        const snap = buildSyncSnapshotObj();
+        await ghPutFile("sync/state.json", JSON.stringify(snap, null, 2), "sync: update state.json");
+        const mdFiles = snap.mdFiles || {};
+        const keys = Object.keys(mdFiles);
+        for (let i = 0; i < keys.length; i++) {
+          const fn = keys[i];
+          await ghPutFile("md/" + fn, mdFiles[fn], "sync: update " + fn);
+        }
+        ghSyncCfg.lastSyncAt = Date.now();
+        saveGhSyncCfg();
+        syncGhSyncUI();
+        if (notify) showToast(`✅ 已同步 state.json + ${keys.length} 个 MD 到仓库`);
+      } catch (err) {
+        if (notify) showToast("❌ 同步失败：" + err.message);
+      }
+    }
+
+    async function ghPullAllFromRepo(notify) {
+      if (!ghCheckReady(notify)) return;
+      try {
+        if (notify) showToast("☁️ 正在从 GitHub 拉取存档...");
+        const fileObj = await ghGetFile("sync/state.json");
+        if (!fileObj || !fileObj.content) {
+          if (notify) showToast("仓库中暂无 sync/state.json");
+          return;
+        }
+        const snap = JSON.parse(fromBase64Utf8(fileObj.content));
+        applySyncSnapshotObj(snap);
+        ghSyncCfg.lastSyncAt = Date.now();
+        saveGhSyncCfg();
+        syncGhSyncUI();
+        if (notify) showToast("✅ 已拉取并合并云端存档");
+      } catch (err) {
+        if (notify) showToast("❌ 拉取失败：" + err.message);
+      }
+    }
+
+    function exportLocalBackupJson() {
+      const snap = buildSyncSnapshotObj();
+      const blob = new Blob([JSON.stringify(snap, null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "vocab_sync_backup_" + new Date().toISOString().slice(0, 10) + ".json";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+      showToast("✅ 已导出本地备份 JSON");
+    }
+
+    function triggerImportBackupJson() {
+      const inp = document.getElementById("backupJsonInput");
+      if (inp) inp.click();
+    }
+
+    document.getElementById("backupJsonInput").addEventListener("change", async function(ev) {
+      const f = ev.target.files && ev.target.files[0];
+      if (!f) return;
+      try {
+        const snap = JSON.parse(await f.text());
+        applySyncSnapshotObj(snap);
+        showToast("✅ 已导入并合并 JSON 存档");
+      } catch (err) {
+        showToast("❌ JSON 解析失败：" + err.message);
+      }
+      ev.target.value = "";
+    });
+
+    // Hook auto-push after MD batch import when enabled
+    const _origHandleCoachMdFileList = handleCoachMdFileList;
+    handleCoachMdFileList = async function(fileList) {
+      await _origHandleCoachMdFileList(fileList);
+      if (ghSyncCfg.autoPush && ghCheckReady(false)) {
+        ghPushAllToRepo(false);
+      }
+    };
 
     // ================= 16. INIT =================
     (function init() {
